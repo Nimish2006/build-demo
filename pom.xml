@@ -72,12 +72,11 @@
 			
 		</plugins>
 	</build>
-	<distributionManagement>
-		<repository>
-			<id>github</id>
-			<name>GitHub Packages</name>
-			<url>https://maven.pkg.github.com/VaishnaviAgarwal-29/build-demo</url>
-		</repository>
-	</distributionManagement>
+    <distributionManagement>
+      <repository>
+        <id>nexus</id>
+        <url>http://172.31.32.101:8081/repository/maven-releases/</url>
+      </repository>
+    </distributionManagement>
 
 </project>
