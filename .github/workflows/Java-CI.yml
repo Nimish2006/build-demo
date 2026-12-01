@@ -1,86 +1,58 @@
-name: Java CI
+name: CI/CD to Nexus and Tomcat
 
 on:
   push:
     branches: [ main ]
-  pull_request:
-    branches: [ main ]
-
-permissions:
-  contents: read
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
+    runs-on: [self-hosted, ci]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-          server-id: github
-
-      - name: Build and test
-        run: mvn clean verify
-
-      - name: SonarQube Cloud scan
+      - name: Configure Maven Nexus credentials
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: >
-          mvn org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
-          -Dsonar.projectKey=VaishnaviAgarwal-29_build-demo
-          -Dsonar.organization=vaishnaviagarwal-29
-          -Dsonar.host.url=https://sonarcloud.io
-          -Dsonar.qualitygate.wait=true
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+        run: |
+          mkdir -p ~/.m2
+          cat <<EOF > ~/.m2/settings.xml
+          <settings>
+            <servers>
+              <server>
+                <id>nexus</id>
+                <username>${NEXUS_USER}</username>
+                <password>${NEXUS_PASSWORD}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
 
-      - name: Publish to GitHub Packages
-        run: mvn deploy -DskipTests -Djacoco.skip=true
-        env:
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-
-      - name: Upload WAR artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-war
-          path: target/*.war
+      - name: Build and Deploy WAR to Nexus
+        run: mvn clean deploy -Djacoco.skip=true
 
   deploy:
     needs: build
-    runs-on: ubuntu-latest
-    environment: production
+    runs-on: [self-hosted, tomcat]
     steps:
-      - name: Download WAR
-        uses: actions/download-artifact@v4
-        with:
-          name: app-war
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Install Tomcat
+      - name: Download WAR from Nexus
+        env:
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+          NEXUS_URL: ${{ secrets.NEXUS_URL }}
         run: |
-          curl -sSfL --proto '=https' https://archive.apache.org/dist/tomcat/tomcat-9/v9.0.98/bin/apache-tomcat-9.0.98.tar.gz | tar xz
+          # Replace GROUP_PATH and VERSION with your pom.xml values (e.g., com/example and 1.0.0)
+          curl -f -u "$NEXUS_USER:$NEXUS_PASSWORD" \
+            -o /tmp/hello.war \
+            "${NEXUS_URL}/repository/maven-releases/GROUP_PATH/hello-world-war/VERSION/hello-world-war-VERSION.war"
 
-      - name: Deploy WAR to Tomcat
-        run: cp hello-world-war-*.war apache-tomcat-9.0.98/webapps/hello.war
-
-      - name: Start Tomcat
+      - name: Deploy WAR to Tomcat 10
         run: |
-          apache-tomcat-9.0.98/bin/startup.sh
-          sleep 20
+          rm -rf /var/lib/tomcat10/webapps/hello /var/lib/tomcat10/webapps/hello.war
+          cp /tmp/hello.war /var/lib/tomcat10/webapps/hello.war
+          sleep 15
 
       - name: Health check
         run: |
@@ -95,30 +67,3 @@ jobs:
           done
           echo "Health check failed"
           exit 1
-
-  notify:
-    needs: [build, deploy]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Send Pipeline Status Email
-        uses: dawidd6/action-send-mail@v3 # NOSONAR
-        with:
-          server_address: smtp.gmail.com
-          server_port: 465
-          username: ${{ secrets.MAIL_USERNAME }}
-          password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "${{ needs.deploy.result == 'success' && '✅ SUCCESS' || '❌ FAILED' }}: Pipeline for ${{ github.repository }}"
-          body: |
-            Hi,
-
-            Your Java CI/CD pipeline run has completed.
-
-            - Repository: ${{ github.repository }}
-            - Branch: ${{ github.ref_name }}
-            - Build Status: ${{ needs.build.result }}
-            - Deploy & Health Check Status: ${{ needs.deploy.result }}
-
-            View full logs: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          to: vaishnavia473@gmail.com
-          from: GitHub Actions <no-reply@github.com>
