@@ -4,24 +4,37 @@ on:
   push:
     branches:
       - main
+
   workflow_dispatch:
 
 jobs:
+
+  # ============================================================
+  # CI - Build and publish WAR to Nexus
+  # ============================================================
   build:
     runs-on:
       - self-hosted
       - ci
 
     steps:
+
+      # --------------------------------------------------------
+      # 1. Checkout source code
+      # --------------------------------------------------------
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # --------------------------------------------------------
+      # 2. Configure Maven credentials for Nexus
+      # --------------------------------------------------------
       - name: Configure Maven Nexus credentials
         env:
           NEXUS_USER: ${{ secrets.NEXUS_USER }}
           NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
         run: |
           mkdir -p ~/.m2
+
           cat <<EOF > ~/.m2/settings.xml
           <settings>
             <servers>
@@ -34,46 +47,169 @@ jobs:
           </settings>
           EOF
 
+      # --------------------------------------------------------
+      # 3. Build WAR and deploy it to Nexus
+      # --------------------------------------------------------
       - name: Build and Deploy WAR to Nexus
-        run: mvn clean deploy -Djacoco.skip=true
+        run: |
+          mvn clean deploy -Djacoco.skip=true
 
+
+  # ============================================================
+  # CD - Download WAR from Nexus and remotely deploy to Tomcat
+  # ============================================================
   deploy:
     needs: build
+
     runs-on:
       - self-hosted
-      - tomcat
+      - ci
 
     steps:
+
+      # --------------------------------------------------------
+      # 1. Download WAR from Nexus
+      # --------------------------------------------------------
       - name: Download WAR from Nexus
         env:
           NEXUS_USER: ${{ secrets.NEXUS_USER }}
           NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
           NEXUS_URL: ${{ secrets.NEXUS_URL }}
         run: |
-          curl -f -u "$NEXUS_USER:$NEXUS_PASSWORD" \
+          curl -f \
+            -u "$NEXUS_USER:$NEXUS_PASSWORD" \
             -o /tmp/hello.war \
-            "${NEXUS_URL}/repository/maven-releases/com/efsavage/hello-world-war/1.2.9/hello-world-war-1.2.9.war"
+            "${NEXUS_URL}/repository/maven-releases/com/efsavage/hello-world-war/1.3.1/hello-world-war-1.3.1war"
 
-      - name: Deploy WAR to Tomcat 10
+      # --------------------------------------------------------
+      # 2. Configure SSH key for Tomcat
+      # --------------------------------------------------------
+      - name: Configure SSH for Tomcat
+        env:
+          TOMCAT_SSH_KEY: ${{ secrets.TOMCAT_SSH_KEY }}
         run: |
-          sudo rm -rf /var/lib/tomcat10/webapps/hello /var/lib/tomcat10/webapps/hello.war
-          sudo cp /tmp/hello.war /var/lib/tomcat10/webapps/hello.war
-          sudo chown tomcat:tomcat /var/lib/tomcat10/webapps/hello.war
-          sleep 15
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
 
-      - name: Health check
+          printf '%s\n' "$TOMCAT_SSH_KEY" \
+            > ~/.ssh/tomcat_deploy_key
+
+          chmod 600 ~/.ssh/tomcat_deploy_key
+
+          ssh-keyscan -H 172.31.36.227 \
+            >> ~/.ssh/known_hosts
+
+      # --------------------------------------------------------
+      # 3. Test SSH connection to Tomcat
+      # --------------------------------------------------------
+      - name: Test SSH connection to Tomcat
         run: |
-          for i in $(seq 1 12); do
-            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/hello/)
-            echo "Attempt $i: HTTP status $code"
+          ssh \
+            -i ~/.ssh/tomcat_deploy_key \
+            ubuntu@172.31.36.227 \
+            "hostname && whoami"
 
-            if [ "$code" = "200" ]; then
-              echo "Health check passed"
-              exit 0
-            fi
+      # --------------------------------------------------------
+      # 4. Copy WAR to Tomcat
+      # --------------------------------------------------------
+      - name: Copy WAR to Tomcat
+        run: |
+          scp \
+            -i ~/.ssh/tomcat_deploy_key \
+            /tmp/hello.war \
+            ubuntu@172.31.36.227:/tmp/hello.war
 
-            sleep 5
-          done
+      # --------------------------------------------------------
+      # 5. Deploy WAR on Tomcat
+      # --------------------------------------------------------
+      - name: Deploy WAR on Tomcat
+        run: |
+          ssh \
+            -i ~/.ssh/tomcat_deploy_key \
+            ubuntu@172.31.36.227 << 'EOF'
 
-          echo "Health check failed"
-          exit 1
+            echo "Removing previous deployment..."
+
+            sudo rm -rf \
+              /var/lib/tomcat10/webapps/hello
+
+            sudo rm -f \
+              /var/lib/tomcat10/webapps/hello.war
+
+            echo "Copying new WAR..."
+
+            sudo cp \
+              /tmp/hello.war \
+              /var/lib/tomcat10/webapps/hello.war
+
+            echo "Setting ownership..."
+
+            sudo chown \
+              tomcat:tomcat \
+              /var/lib/tomcat10/webapps/hello.war
+
+            echo "Waiting for Tomcat deployment..."
+
+            sleep 15
+
+          EOF
+
+      # --------------------------------------------------------
+      # 6. Verify deployment
+      # --------------------------------------------------------
+      - name: Verify WAR deployment
+        run: |
+          ssh \
+            -i ~/.ssh/tomcat_deploy_key \
+            ubuntu@172.31.36.227 << 'EOF'
+
+            echo "Checking deployed WAR..."
+
+            ls -lh \
+              /var/lib/tomcat10/webapps/hello.war
+
+          EOF
+
+      # --------------------------------------------------------
+      # 7. Tomcat health check
+      # --------------------------------------------------------
+      - name: Tomcat health check
+        run: |
+          ssh \
+            -i ~/.ssh/tomcat_deploy_key \
+            ubuntu@172.31.36.227 << 'EOF'
+
+            echo "Running Tomcat health check..."
+
+            for i in $(seq 1 12); do
+
+              code=$(curl \
+                -s \
+                -o /dev/null \
+                -w "%{http_code}" \
+                http://localhost:8080/hello/)
+
+              echo "Attempt $i: HTTP status $code"
+
+              if [ "$code" = "200" ]; then
+                echo "Health check passed"
+                exit 0
+              fi
+
+              sleep 5
+
+            done
+
+            echo "Health check failed"
+            exit 1
+
+          EOF
+
+      # --------------------------------------------------------
+      # 8. Cleanup temporary files
+      # --------------------------------------------------------
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f /tmp/hello.war
+          rm -f ~/.ssh/tomcat_deploy_key
