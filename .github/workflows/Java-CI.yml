@@ -56,8 +56,9 @@ jobs:
 
       - name: Deploy WAR to Tomcat 10
         run: |
-          rm -rf /var/lib/tomcat10/webapps/hello /var/lib/tomcat10/webapps/hello.war
-          cp /tmp/hello.war /var/lib/tomcat10/webapps/hello.war
+          sudo rm -rf /var/lib/tomcat10/webapps/hello /var/lib/tomcat10/webapps/hello.war
+          sudo cp /tmp/hello.war /var/lib/tomcat10/webapps/hello.war
+          sudo chown tomcat:tomcat /var/lib/tomcat10/webapps/hello.war
           sleep 15
 
       - name: Health check
