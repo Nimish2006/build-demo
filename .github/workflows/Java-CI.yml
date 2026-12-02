@@ -52,7 +52,7 @@ jobs:
         run: |
           curl -f -u "$NEXUS_USER:$NEXUS_PASSWORD" \
             -o /tmp/hello.war \
-            "${NEXUS_URL}/repository/maven-releases/com/efsavage/hello-world-war/1.2.3/hello-world-war-1.2.3.war"
+            "${NEXUS_URL}/repository/maven-releases/com/efsavage/hello-world-war/1.2.4/hello-world-war-1.2.4.war"
 
       - name: Deploy WAR to Tomcat 10
         run: |
