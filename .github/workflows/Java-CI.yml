@@ -1,3 +1,4 @@
+```yaml
 name: CI/CD to Nexus and Tomcat
 
 on:
@@ -8,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: [self-hosted, ci]
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -36,6 +38,7 @@ jobs:
   deploy:
     needs: build
     runs-on: [self-hosted, tomcat]
+
     steps:
       - name: Download WAR from Nexus
         env:
@@ -43,10 +46,9 @@ jobs:
           NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
           NEXUS_URL: ${{ secrets.NEXUS_URL }}
         run: |
-          # Replace GROUP_PATH and VERSION with your pom.xml values (e.g., com/example and 1.0.0)
           curl -f -u "$NEXUS_USER:$NEXUS_PASSWORD" \
             -o /tmp/hello.war \
-            "${NEXUS_URL}/repository/maven-releases/GROUP_PATH/hello-world-war/VERSION/hello-world-war-VERSION.war"
+            "${NEXUS_URL}/repository/maven-releases/com/efsavage/hello-world-war/1.2.3/hello-world-war-1.2.3.war"
 
       - name: Deploy WAR to Tomcat 10
         run: |
@@ -59,11 +61,15 @@ jobs:
           for i in $(seq 1 12); do
             code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/hello/)
             echo "Attempt $i: HTTP status $code"
+
             if [ "$code" = "200" ]; then
               echo "Health check passed"
               exit 0
             fi
+
             sleep 5
           done
+
           echo "Health check failed"
           exit 1
+```
